@@ -16,6 +16,7 @@ import com.hoho.android.usbserial.driver.UsbSerialProber
 
 private const val ACTION_USB_PERMISSION = "com.rezaul.usbserial.USB_PERMISSION"
 
+
 class UsbManager(private val context: Context) {
 
     private val usbManager = context.getSystemService(Context.USB_SERVICE) as UsbManager
@@ -26,6 +27,11 @@ class UsbManager(private val context: Context) {
      * Utility class to group specialized sensor operations.
      */
     val utils = Utils()
+
+    /**
+     * Listener for raw serial data.
+     */
+    private val rawListener = Listener("RawSerial")
 
     /**
      * Returns a list of all currently connected USB devices.
@@ -43,7 +49,6 @@ class UsbManager(private val context: Context) {
 
     /**
      * Requests USB permission for a device.
-     * @param onPermissionResult Optional callback that receives the result (true if granted).
      */
     fun requestUsbPermission(device: UsbDevice, onPermissionResult: ((Boolean) -> Unit)? = null) {
         val appContext = context.applicationContext
@@ -55,7 +60,6 @@ class UsbManager(private val context: Context) {
                     } catch (e: Exception) {
                         Log.e("SoilloManager", "Error unregistering receiver", e)
                     }
-
                     val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
                     onPermissionResult?.invoke(granted)
                 }
@@ -63,9 +67,6 @@ class UsbManager(private val context: Context) {
         }
 
         val filter = IntentFilter(ACTION_USB_PERMISSION)
-
-        // Android 14+ requires specifying if the receiver is exported or not.
-        // Since the system triggers this via PendingIntent, EXPORTED is safer.
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             ContextCompat.RECEIVER_EXPORTED
         } else {
@@ -74,23 +75,19 @@ class UsbManager(private val context: Context) {
 
         try {
             ContextCompat.registerReceiver(appContext, receiver, filter, flags)
-
             val intent = Intent(ACTION_USB_PERMISSION).apply {
-                // IMPORTANT: Make the intent explicit for newer Android versions
                 setPackage(appContext.packageName)
                 putExtra(UsbManager.EXTRA_DEVICE, device)
             }
-
             val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
             } else {
                 PendingIntent.FLAG_UPDATE_CURRENT
             }
-
             val pendingIntent = PendingIntent.getBroadcast(appContext, 0, intent, piFlags)
             usbManager.requestPermission(device, pendingIntent)
         } catch (e: Exception) {
-            Log.e("SoilloManager", "Failed to register receiver or request permission", e)
+            Log.e("SoilloManager", "Failed to register receiver", e)
             onPermissionResult?.invoke(false)
         }
     }
@@ -100,27 +97,12 @@ class UsbManager(private val context: Context) {
      */
     fun connect(device: UsbDevice, baudRate: Int = 9600): Boolean {
         try {
-            if (!hasPermission(device)) {
-                Log.e("SoilloManager", "No permission for device: ${device.deviceName}")
-                return false
-            }
-
-            val driver: UsbSerialDriver = UsbSerialProber.getDefaultProber().probeDevice(device)
-                ?: return false
-
+            if (!hasPermission(device)) return false
+            val driver = UsbSerialProber.getDefaultProber().probeDevice(device) ?: return false
             val connection = usbManager.openDevice(device) ?: return false
-
             val port = driver.ports[0]
             port.open(connection)
             port.setParameters(baudRate, 8, UsbSerialPort.STOPBITS_1, UsbSerialPort.PARITY_NONE)
-
-            try {
-                port.dtr = true
-                port.rts = true
-            } catch (e: Exception) {
-                Log.w("SoilloManager", "Failed to set DTR/RTS (not supported by all devices)")
-            }
-
             this.usbSerialPort = port
             this.connectedDevice = device
             return true
@@ -139,10 +121,26 @@ class UsbManager(private val context: Context) {
             val len = usbSerialPort?.read(buffer, timeout) ?: 0
             if (len > 0) buffer.copyOfRange(0, len) else ByteArray(0)
         } catch (e: Exception) {
-            Log.e("SoilloManager", "Read failed", e)
             ByteArray(0)
         }
     }
+
+    /**
+     * Starts listening for raw data at a specified interval.
+     * @param config Optional configuration for buffer size and timeout.
+     */
+    fun onReadInterval(intervalMs: Long, onDataReceived: (ByteArray) -> Unit, config: RawReadConfig = RawReadConfig()) {
+        rawListener.startListening(
+            intervalMs, 
+            { read(config.bufferSize, config.timeout) }, 
+            onDataReceived
+        )
+    }
+
+    /**
+     * Stops listening for raw data.
+     */
+    fun offReadInterval() = rawListener.stopListening()
 
     /**
      * Writes data to the serial port.
@@ -150,24 +148,20 @@ class UsbManager(private val context: Context) {
     fun write(data: ByteArray, timeout: Int = 1000) {
         try {
             usbSerialPort?.write(data, timeout)
-        } catch (e: Exception) {
-            Log.e("SoilloManager", "Write failed", e)
-        }
+        } catch (e: Exception) {}
     }
 
     /**
-     * Checks if a device is currently connected and open.
+     * Checks if the USB connection is open.
      */
     fun isConnected(): Boolean = usbSerialPort?.isOpen == true
 
     /**
-     * Closes the serial port connection.
+     * Closes the USB connection.
      */
     fun disconnect() {
         try {
             usbSerialPort?.close()
-        } catch (e: Exception) {
-            Log.e("SoilloManager", "Error closing port", e)
         } finally {
             usbSerialPort = null
             connectedDevice = null
@@ -175,18 +169,18 @@ class UsbManager(private val context: Context) {
     }
 
     /**
-     * Returns the currently connected device.
+     * Returns the currently connected USB device.
      */
-    fun getConnectedDevice(): UsbDevice? {
-        return connectedDevice
-    }
-
+    fun getConnectedDevice(): UsbDevice? = connectedDevice
 
     /**
      * Utility class to group specialized sensor operations.
      */
     inner class Utils {
         private val soilHandler = Soil(this@UsbManager)
+        
+        // Dedicated listener for soil sensor data
+        private val soilListener = Listener("SoilSensor")
 
         /**
          * Reads and parses data from a standard 8-in-1 Modbus soil sensor.
@@ -199,6 +193,26 @@ class UsbManager(private val context: Context) {
         ): Map<String, Double?>? {
             return soilHandler.readData(slaveId, startAddress, registerCount, responseDelayMs)
         }
-    }
 
+        /**
+         * Starts listening for soil data at a specified interval.
+         * @param config Optional configuration object for Modbus parameters.
+         */
+        fun onReadSoilDataInterval(
+            intervalMs: Long,
+            onDataReceived: (Map<String, Double?>) -> Unit,
+            config: SoilSensorConfig = SoilSensorConfig()
+        ) {
+            soilListener.startListening(
+                intervalMs,
+                { readSoilData(config.slaveId, config.startAddress, config.registerCount, config.responseDelayMs) },
+                { data -> onDataReceived(data) }
+            )
+        }
+
+        /**
+         * Stops listening for soil data.
+         */
+        fun offReadSoilDataInterval() = soilListener.stopListening()
+    }
 }

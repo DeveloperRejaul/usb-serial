@@ -3,7 +3,6 @@ package com.rezaul.usbserial
 import android.util.Log
 
 internal class Soil (private val usbManager: UsbManager) {
-
     /**
      * Reads and parses data from a standard 8-in-1 Modbus soil sensor.
      * Note: This involves a Thread.sleep, so it should be called from a background thread.
@@ -156,4 +155,5 @@ internal class Soil (private val usbManager: UsbManager) {
             return null
         }
     }
+
 }
