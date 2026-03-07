@@ -30,6 +30,7 @@ class UsbManager(private val context: Context) {
 
     /**
      * Listener for raw serial data.
+     *
      */
     private val rawListener = Listener("RawSerial")
 
@@ -130,6 +131,7 @@ class UsbManager(private val context: Context) {
      * @param config Optional configuration for buffer size and timeout.
      */
     fun onReadInterval(intervalMs: Long, onDataReceived: (ByteArray) -> Unit, config: RawReadConfig = RawReadConfig()) {
+        offReadInterval()
         rawListener.startListening(
             intervalMs, 
             { read(config.bufferSize, config.timeout) }, 
@@ -178,8 +180,6 @@ class UsbManager(private val context: Context) {
      */
     inner class Utils {
         private val soilHandler = Soil(this@UsbManager)
-        
-        // Dedicated listener for soil sensor data
         private val soilListener = Listener("SoilSensor")
 
         /**
@@ -203,6 +203,7 @@ class UsbManager(private val context: Context) {
             onDataReceived: (Map<String, Double?>) -> Unit,
             config: SoilSensorConfig = SoilSensorConfig()
         ) {
+            offReadSoilDataInterval()
             soilListener.startListening(
                 intervalMs,
                 { readSoilData(config.slaveId, config.startAddress, config.registerCount, config.responseDelayMs) },

@@ -1,62 +1,40 @@
 package com.rezaul.soilloapp
 
+import android.content.Context
 import android.os.Bundle
+import android.util.Log
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.layout.*
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Button
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.unit.dp
 import com.rezaul.soilloapp.ui.theme.SoilloAppTheme
 import com.rezaul.usbserial.UsbManager
 
 class MainActivity : ComponentActivity() {
-
-    // Create an instance of your manager
-    private lateinit var soilloManager: UsbManager
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        
-        // Initialize the manager with this Activity context
-        soilloManager = UsbManager(this)
-
         enableEdgeToEdge()
+
+
         setContent {
             SoilloAppTheme {
                 Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
-                    SensorControlScreen(
-                        modifier = Modifier.padding(innerPadding),
-                        onConnect = {
-                            // Connect to the sensor
-                            val  deviseList = soilloManager.getDeviceList()
-                            if(deviseList.isNotEmpty()) {
-                                val devise = deviseList[0]
-
-                                if(!soilloManager.hasPermission(devise)) {
-                                    soilloManager.requestUsbPermission(devise)
-                                }
-
-                                if (soilloManager.hasPermission(devise)) {
-                                   val connection = soilloManager.connect(devise)
-                                    if(connection) {
-                                        Toast.makeText(this, "Connected", Toast.LENGTH_SHORT).show()
-                                    }else {
-                                        Toast.makeText(this, "Not Connected", Toast.LENGTH_SHORT).show()
-                                    }
-                                }
-                            }
-                        },
-                        onRead = {
-                            val data = soilloManager.utils.readSoilData().toString()
-                            Toast.makeText(this, data, Toast.LENGTH_SHORT).show()
-
-                            data
-                        }
+                    Greeting(
+                        name = "Android",
+                        context = this,
+                        modifier = Modifier.padding(innerPadding)
                     )
                 }
             }
@@ -65,32 +43,63 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun SensorControlScreen(
-    modifier: Modifier = Modifier,
-    onConnect: () -> Unit,
-    onRead: () -> String
-) {
-    var sensorData by remember { mutableStateOf("No Data") }
+fun Greeting(name: String, context: Context, modifier: Modifier = Modifier) {
+    val usbManager = remember { UsbManager(context) }
+    val devices = usbManager.getDeviceList()
+    val soilData = remember { mutableStateOf<Map<String, Double?>>(emptyMap()) }
 
-    Column(
-        modifier = modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.Center,
-        horizontalAlignment = Alignment.CenterHorizontally
-    ) {
-        Text(text = "Sensor Value: $sensorData", style = MaterialTheme.typography.headlineMedium)
-        
-        Spacer(modifier = Modifier.height(16.dp))
 
-        Button(onClick = onConnect) {
-            Text("Connect to Sensor")
+    LaunchedEffect(devices) {
+        // handle usb manager
+        if(devices.isNotEmpty()){
+            val device = devices[0]
+            usbManager.requestUsbPermission(device, {it->
+                if(it) {
+                    val connection = usbManager.connect(device)
+
+                    if (connection) {
+                        Toast.makeText(context, "Connected", Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(context, "Not Connected", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            })
+        }
+    }
+
+    DisposableEffect (Unit) {
+        onDispose {
+            usbManager.utils.offReadSoilDataInterval()
+            usbManager.offReadInterval()
+        }
+    }
+
+    Column() {
+        Text(
+            text = soilData.value.toString(),
+            modifier = modifier
+        )
+        Button(
+            onClick = {
+                usbManager.utils.onReadSoilDataInterval(1000, { it ->
+                    Log.i("usb_data", it.toString())
+                    soilData.value = it;
+                })
+                usbManager.onReadInterval(1000, { it ->
+                    Log.i("usb_data", it.toString())
+                })
+            }
+        ) {
+            Text(text = "Click Me")
+        }
+        Button(
+            onClick = {
+                usbManager.utils.offReadSoilDataInterval()
+                usbManager.offReadInterval()
+            }
+        ) {
+            Text(text = "Stop Me")
         }
 
-        Spacer(modifier = Modifier.height(8.dp))
-
-        Button(onClick = {
-            sensorData = onRead()
-        }) {
-            Text("Read Data")
-        }
     }
 }
