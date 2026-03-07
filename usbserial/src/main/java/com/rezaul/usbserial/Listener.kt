@@ -1,3 +1,9 @@
+package com.rezaul.usbserial
+
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
+
 internal class Listener(private val name: String) {
 
     private var handlerThread: HandlerThread? = null
