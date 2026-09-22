@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Build
@@ -33,11 +34,79 @@ class UsbManager(private val context: Context) {
      */
     private val rawListener = Listener("RawSerial")
 
+    private var attachReceiver: BroadcastReceiver? = null
+
     /**
      * Returns a list of all currently connected USB devices.
      */
     fun getDeviceList(): List<UsbDevice> {
         return usbManager.deviceList.values.toList()
+    }
+
+    /**
+     * Whether this device's hardware supports USB host mode (OTG) at all - a
+     * permanent capability, not a runtime toggle. False means no wired USB
+     * sensor can ever be used on this device, regardless of cable or settings.
+     */
+    fun isOtgSupported(): Boolean {
+        return context.packageManager.hasSystemFeature(PackageManager.FEATURE_USB_HOST)
+    }
+
+    /**
+     * Starts listening for ANY USB device being physically attached or detached -
+     * not filtered to this app's sensor. Android has no public API to read whether
+     * an OEM's OTG on/off setting (Samsung, MIUI, etc.) is enabled, so an attach
+     * event actually firing is the closest available signal that OTG power is
+     * being supplied to the port right now. Safe to call again after [offUsbAttachChange];
+     * calling it while already listening is a no-op.
+     */
+    fun onUsbAttachChange(onAttached: (UsbDevice) -> Unit, onDetached: (UsbDevice) -> Unit) {
+        if (attachReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(receivedContext: Context, intent: Intent) {
+                val device = getUsbDeviceExtra(intent) ?: return
+                when (intent.action) {
+                    UsbManager.ACTION_USB_DEVICE_ATTACHED -> onAttached(device)
+                    UsbManager.ACTION_USB_DEVICE_DETACHED -> onDetached(device)
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(UsbManager.ACTION_USB_DEVICE_ATTACHED)
+            addAction(UsbManager.ACTION_USB_DEVICE_DETACHED)
+        }
+        // Both actions are protected system broadcasts (only the OS can send them),
+        // so RECEIVER_NOT_EXPORTED is correct and safer than EXPORTED here - Android
+        // still delivers protected broadcasts regardless of the exported flag.
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.RECEIVER_NOT_EXPORTED
+        } else {
+            0
+        }
+        ContextCompat.registerReceiver(context.applicationContext, receiver, filter, flags)
+        attachReceiver = receiver
+    }
+
+    /** Stops the listener started by [onUsbAttachChange]. Safe to call when not listening. */
+    fun offUsbAttachChange() {
+        attachReceiver?.let {
+            try {
+                context.applicationContext.unregisterReceiver(it)
+            } catch (e: Exception) {
+                Log.e("SoilloManager", "Error unregistering USB attach receiver", e)
+            }
+        }
+        attachReceiver = null
+    }
+
+    /** Type-safe [UsbManager.EXTRA_DEVICE] extraction across API levels. */
+    private fun getUsbDeviceExtra(intent: Intent): UsbDevice? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(UsbManager.EXTRA_DEVICE, UsbDevice::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(UsbManager.EXTRA_DEVICE)
+        }
     }
 
     /**
